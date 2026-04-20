@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Download, Link as LinkIcon, Loader2, AlertCircle, Video, Image as ImageIcon, User, Scissors, Wand2, Music, MessageSquare, FileText, Copy, Check, ClipboardPaste } from 'lucide-react';
+import { Download, Link as LinkIcon, Loader2, AlertCircle, Video, Image as ImageIcon, User, Scissors, Wand2, Music, MessageSquare, FileText, Copy, Check, ClipboardPaste, Zap, TrendingUp, RefreshCw } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { GoogleGenAI } from "@google/genai";
 
@@ -43,6 +43,24 @@ export default function App() {
   const [isEditing, setIsEditing] = useState(false);
   const [voiceoverScript, setVoiceoverScript] = useState('');
   const [isCopied, setIsCopied] = useState(false);
+  
+  // TTS states
+  const [isTTSLoading, setIsTTSLoading] = useState(false);
+  const [voiceoverAudio, setVoiceoverAudio] = useState<string | null>(null);
+  const [selectedVoiceId, setSelectedVoiceId] = useState('pNInz6obpgDQGcFmaJgB'); // Adam - Default voice
+
+  // Token/Quota states
+  const [geminiQuota, setGeminiQuota] = useState<{
+    available: boolean;
+    error?: string;
+  } | null>(null);
+  const [elevenLabsQuota, setElevenLabsQuota] = useState<{
+    characterLimit?: number;
+    characterCount?: number;
+    percentageUsed?: number;
+    error?: string;
+  } | null>(null);
+  const [isCheckingQuota, setIsCheckingQuota] = useState(false);
 
   const handleFetch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,7 +309,13 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\i1}[Không có tiếng]{\i0}
       setTimeout(() => setIsEditing(false), 3000);
     } catch (err: any) {
       console.error('Auto subtitle error:', err);
-      setError(err.message || 'Không thể tạo phụ đề');
+      
+      const errorMessage = err.message || '';
+      if (errorMessage.includes('429') || errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('quota')) {
+        setError('Đã vượt quá giới hạn free tier Gemini (20 requests/ngày). Vui lòng nâng cấp tài khoản hoặc thử lại ngày mai. Thêm API key có gói trả phí: https://ai.google.dev/pricing');
+      } else {
+        setError(err.message || 'Không thể tạo phụ đề');
+      }
       setIsEditing(false);
     }
   };
@@ -341,7 +365,13 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
       setVoiceoverScript(aiResponse.text || '');
     } catch (err: any) {
       console.error('Voiceover rewrite error:', err);
-      setError(err.message || 'Không thể kết nối đến Gemini API');
+      
+      const errorMessage = err.message || '';
+      if (errorMessage.includes('429') || errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('quota')) {
+        setError('Đã vượt quá giới hạn free tier Gemini (20 requests/ngày). Vui lòng nâng cấp tài khoản hoặc thử lại ngày mai. Chi tiết: https://ai.google.dev/pricing');
+      } else {
+        setError(err.message || 'Không thể kết nối đến Gemini API');
+      }
     } finally {
       setIsEditing(false);
     }
@@ -352,6 +382,190 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2000);
   };
+
+  const handleConvertToVoice = async () => {
+    if (!voiceoverScript.trim()) {
+      setError('Vui lòng tạo kịch bản voiceover trước');
+      return;
+    }
+
+    if (!process.env.ELEVENLABS_API_KEY) {
+      setError('Chưa cấu hình Eleven Labs API Key. Vui lòng thêm vào file .env.local');
+      return;
+    }
+
+    setIsTTSLoading(true);
+    setError('');
+
+    try {
+      const response = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${selectedVoiceId}?optimize_streaming_latency=0`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': process.env.ELEVENLABS_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            text: voiceoverScript,
+            model_id: 'eleven_flash_v2_5',
+            voice_settings: {
+              stability: 0.5,
+              similarity_boost: 0.75,
+            },
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        
+        if (response.status === 401) {
+          if (errorData.detail?.status === 'missing_permissions') {
+            throw new Error('API Key thiếu quyền. Tạo API Key mới tại https://elevenlabs.io/app/settings/api-keys với đầy đủ permissions');
+          }
+          throw new Error('Eleven Labs API Key không hợp lệ. Kiểm tra lại tại https://elevenlabs.io/app/settings/api-keys');
+        }
+        
+        if (response.status === 403) {
+          throw new Error('Không có quyền sử dụng TTS. Kiểm tra gói đăng ký của bạn trên Eleven Labs');
+        }
+
+        throw new Error(
+          errorData.detail?.[0]?.msg ||
+          errorData.message ||
+          `Lỗi từ Eleven Labs: ${response.status} ${response.statusText}`
+        );
+      }
+
+      const audioBlob = await response.blob();
+      const audioUrl = window.URL.createObjectURL(audioBlob);
+      setVoiceoverAudio(audioUrl);
+    } catch (err: any) {
+      console.error('TTS conversion error:', err);
+      setError(err.message || 'Không thể chuyển đổi voiceover thành âm thanh');
+    } finally {
+      setIsTTSLoading(false);
+    }
+  };
+
+  const downloadVoiceoverAudio = () => {
+    if (!voiceoverAudio) return;
+    const a = document.createElement('a');
+    a.href = voiceoverAudio;
+    a.download = 'voiceover.mp3';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const checkGeminiQuota = async () => {
+    if (!process.env.GEMINI_API_KEY) {
+      setGeminiQuota({ available: false, error: 'API Key chưa được cấu hình' });
+      return;
+    }
+
+    try {
+      // Gemini API check via generateContent with minimal request
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const response = await ai.models.generateContent({
+        model: 'gemini-3-flash-preview',
+        contents: [{ text: 'ping' }]
+      });
+
+      if (response) {
+        setGeminiQuota({ available: true });
+      }
+    } catch (err: any) {
+      console.error('Gemini quota check error:', err);
+      
+      // Handle rate limit/quota exceeded errors
+      const errorMessage = err.message || '';
+      if (errorMessage.includes('429') || errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('quota')) {
+        setGeminiQuota({
+          available: false,
+          error: 'Đã vượt quá giới hạn free tier (20 requests/ngày). Nâng cấp tài khoản hoặc đợi đến ngày mai.'
+        });
+        return;
+      }
+      
+      if (errorMessage.includes('API key')) {
+        setGeminiQuota({
+          available: false,
+          error: 'API Key không hợp lệ'
+        });
+        return;
+      }
+
+      setGeminiQuota({
+        available: false,
+        error: 'Không thể kết nối'
+      });
+    }
+  };
+
+  const checkElevenLabsQuota = async () => {
+    if (!process.env.ELEVENLABS_API_KEY) {
+      setElevenLabsQuota({ error: 'API Key chưa được cấu hình' });
+      return;
+    }
+
+    try {
+      const response = await fetch('https://api.elevenlabs.io/v1/user', {
+        method: 'GET',
+        headers: {
+          'xi-api-key': process.env.ELEVENLABS_API_KEY,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (response.status === 401) {
+        const errorData = await response.json().catch(() => ({}));
+        if (errorData.detail?.status === 'missing_permissions') {
+          throw new Error('API Key thiếu quyền user_read. Tạo API Key mới tại https://elevenlabs.io/app/settings/api-keys (đảm bảo enable tất cả permissions)');
+        }
+        throw new Error('API Key không hợp lệ hoặc đã hết hạn. Kiểm tra lại tại https://elevenlabs.io/app/settings/api-keys');
+      }
+
+      if (response.status === 403) {
+        throw new Error('Không có quyền truy cập. Kiểm tra API key và quyền tài khoản');
+      }
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Lỗi HTTP ${response.status}: ${errorText || 'Không thể kết nối'}`);
+      }
+
+      const data = await response.json();
+      const characterLimit = data.subscription?.character_limit || 0;
+      const characterCount = data.subscription?.character_count || 0;
+      const percentageUsed = characterLimit > 0 
+        ? Math.round((characterCount / characterLimit) * 100)
+        : 0;
+
+      setElevenLabsQuota({
+        characterLimit,
+        characterCount,
+        percentageUsed,
+      });
+    } catch (err: any) {
+      console.error('Eleven Labs quota check error:', err);
+      setElevenLabsQuota({
+        error: err.message || 'Không thể kết nối'
+      });
+    }
+  };
+
+  const refreshAllQuotas = async () => {
+    setIsCheckingQuota(true);
+    await Promise.all([checkGeminiQuota(), checkElevenLabsQuota()]);
+    setIsCheckingQuota(false);
+  };
+
+  useEffect(() => {
+    // Check quotas on mount
+    refreshAllQuotas();
+  }, []);
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-red-200">
@@ -383,6 +597,76 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
             Tải video không logo & hình ảnh chất lượng cao từ Tiểu Hồng Thư và TikTok
           </motion.p>
         </div>
+
+        {/* Quota Status */}
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.25 }}
+          className="mb-8 p-4 bg-white rounded-xl border border-neutral-200 shadow-sm"
+        >
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <Zap className="w-5 h-5 text-amber-600" />
+              <h3 className="font-semibold text-neutral-900">Trạng Thái API & Token</h3>
+            </div>
+            <button
+              onClick={refreshAllQuotas}
+              disabled={isCheckingQuota}
+              className="p-1.5 hover:bg-neutral-100 rounded-lg transition-colors disabled:opacity-50"
+              title="Làm mới"
+            >
+              <RefreshCw className={`w-4 h-4 ${isCheckingQuota ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Gemini Status */}
+            <div className="p-3 rounded-lg bg-blue-50 border border-blue-100">
+              <div className="flex items-center gap-2 mb-1">
+                <div className={`w-2 h-2 rounded-full ${geminiQuota?.available ? 'bg-green-500' : 'bg-red-500'}`}></div>
+                <span className="text-sm font-medium text-blue-900">Google Gemini</span>
+              </div>
+              <p className="text-xs text-blue-700">
+                {geminiQuota?.available ? '✓ API Key hợp lệ' : `✗ ${geminiQuota?.error || 'Chưa kiểm tra'}`}
+              </p>
+            </div>
+
+            {/* Eleven Labs Status */}
+            <div className="p-3 rounded-lg bg-purple-50 border border-purple-100">
+              <div className="flex items-center gap-2 mb-1">
+                <div className={`w-2 h-2 rounded-full ${elevenLabsQuota && !elevenLabsQuota.error ? 'bg-green-500' : 'bg-red-500'}`}></div>
+                <span className="text-sm font-medium text-purple-900">Eleven Labs TTS</span>
+              </div>
+              {elevenLabsQuota?.error ? (
+                <p className="text-xs text-purple-700">✗ {elevenLabsQuota.error}</p>
+              ) : elevenLabsQuota?.characterLimit ? (
+                <>
+                  <p className="text-xs text-purple-700">
+                    {elevenLabsQuota.characterCount?.toLocaleString()} / {elevenLabsQuota.characterLimit?.toLocaleString()} ký tự
+                  </p>
+                  <div className="mt-1.5 w-full bg-purple-200 rounded-full h-1.5">
+                    <div
+                      className={`h-1.5 rounded-full transition-all ${
+                        (elevenLabsQuota.percentageUsed || 0) > 80
+                          ? 'bg-red-500'
+                          : (elevenLabsQuota.percentageUsed || 0) > 60
+                          ? 'bg-amber-500'
+                          : 'bg-green-500'
+                      }`}
+                      style={{ width: `${elevenLabsQuota.percentageUsed || 0}%` }}
+                    ></div>
+                  </div>
+                  <p className="text-xs text-purple-700 mt-1">
+                    {elevenLabsQuota.percentageUsed}% sử dụng
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-purple-700">Chưa kiểm tra</p>
+              )}
+            </div>
+          </div>
+        </motion.div>
 
         {/* Input Form */}
         <motion.div 
@@ -827,8 +1111,72 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                                 <div className="prose prose-sm max-w-none text-emerald-900 prose-headings:text-emerald-950 prose-strong:text-emerald-950">
                                   <Markdown>{voiceoverScript}</Markdown>
                                 </div>
+
+                                {/* TTS Conversion Section */}
+                                <div className="mt-4 pt-4 border-t border-emerald-100">
+                                  <h5 className="text-sm font-medium text-emerald-900 mb-3">Chuyển Voiceover Thành Âm Thanh (TTS)</h5>
+                                  
+                                  <div className="mb-3">
+                                    <label className="block text-xs font-medium text-emerald-800 mb-2">Chọn Giọng Nói (Tiếng Việt)</label>
+                                    <select 
+                                      value={selectedVoiceId}
+                                      onChange={(e) => setSelectedVoiceId(e.target.value)}
+                                      className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                    >
+                                      <option value="pNInz6obpgDQGcFmaJgB">Adam</option>
+                                      <option value="iP95p4xoKVk53GoZ742B">Chris</option>
+                                      <option value="hpp4J3VqNfWAUOO0d1Us">Bella</option>
+                                    </select>
+                                  </div>
+
+                                  <button
+                                    onClick={handleConvertToVoice}
+                                    disabled={isTTSLoading}
+                                    className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50 text-sm"
+                                  >
+                                    {isTTSLoading ? (
+                                      <>
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                        Đang Chuyển Đổi...
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Music className="w-4 h-4" />
+                                        Chuyển Thành Âm Thanh (Eleven Labs)
+                                      </>
+                                    )}
+                                  </button>
+
+                                  {voiceoverAudio && (
+                                    <motion.div
+                                      initial={{ opacity: 0, y: 10 }}
+                                      animate={{ opacity: 1, y: 0 }}
+                                      className="mt-3 p-3 bg-emerald-50 rounded-lg border border-emerald-200"
+                                    >
+                                      <p className="text-xs font-medium text-emerald-900 mb-2">Nghe Trước Âm Thanh:</p>
+                                      <audio 
+                                        controls 
+                                        className="w-full mb-2"
+                                        style={{
+                                          filter: 'brightness(0.95)',
+                                        }}
+                                      >
+                                        <source src={voiceoverAudio} type="audio/mpeg" />
+                                        Trình duyệt của bạn không hỗ trợ thẻ audio.
+                                      </audio>
+                                      <button
+                                        onClick={downloadVoiceoverAudio}
+                                        className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
+                                      >
+                                        <Download className="w-4 h-4" />
+                                        Tải Âm Thanh (MP3)
+                                      </button>
+                                    </motion.div>
+                                  )}
+                                </div>
                               </motion.div>
                             )}
+
                           </div>
                         </div>
                       </div>
