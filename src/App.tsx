@@ -9,6 +9,8 @@ import { Download, Link as LinkIcon, Loader2, AlertCircle, Video, Image as Image
 import Markdown from 'react-markdown';
 import { GoogleGenAI } from "@google/genai";
 
+const API_URL = process.env.API_URL || 'http://localhost:3000';
+
 interface MediaResult {
   type: 'video' | 'image';
   title: string;
@@ -65,7 +67,7 @@ export default function App() {
           return;
         }
 
-        const response = await fetch('/api/bulk-download', {
+        const response = await fetch(`${API_URL}/api/bulk-download`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ urls, noWatermark })
@@ -75,7 +77,7 @@ export default function App() {
         if (!response.ok) throw new Error(data.error || 'Đã xảy ra lỗi khi tải hàng loạt');
         setBulkResults(data.results);
       } else {
-        const response = await fetch('/api/download', {
+        const response = await fetch(`${API_URL}/api/download`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -140,7 +142,7 @@ export default function App() {
 
   const handleDownload = async (downloadUrl: string, filename: string) => {
     if (customWatermarkType === 'none') {
-      const proxyUrl = `/api/proxy-download?url=${encodeURIComponent(downloadUrl)}&filename=${encodeURIComponent(filename)}`;
+      const proxyUrl = `${API_URL}/api/proxy-download?url=${encodeURIComponent(downloadUrl)}&filename=${encodeURIComponent(filename)}`;
       window.location.href = proxyUrl;
       return;
     }
@@ -157,7 +159,7 @@ export default function App() {
     setIsEditing(true);
     setError('');
     try {
-      const response = await fetch('/api/edit/custom-watermark', {
+      const response = await fetch(`${API_URL}/api/edit/custom-watermark`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -192,7 +194,7 @@ export default function App() {
   const handleAutoCut = () => {
     if (!result?.videoUrl) return;
     setIsEditing(true);
-    const editUrl = `/api/edit/auto-cut?url=${encodeURIComponent(result.videoUrl)}&threshold=0.3`;
+    const editUrl = `${API_URL}/api/edit/auto-cut?url=${encodeURIComponent(result.videoUrl)}&threshold=0.3`;
     window.location.href = editUrl;
     setTimeout(() => setIsEditing(false), 3000); // Reset state after a short delay
   };
@@ -200,7 +202,7 @@ export default function App() {
   const handleTrim = () => {
     if (!result?.videoUrl) return;
     setIsEditing(true);
-    const editUrl = `/api/edit/trim?url=${encodeURIComponent(result.videoUrl)}&start=${startTime}&end=${endTime}`;
+    const editUrl = `${API_URL}/api/edit/trim?url=${encodeURIComponent(result.videoUrl)}&start=${startTime}&end=${endTime}`;
     window.location.href = editUrl;
     setTimeout(() => setIsEditing(false), 3000);
   };
@@ -208,7 +210,7 @@ export default function App() {
   const handleExtractAudio = () => {
     if (!result?.videoUrl) return;
     setIsEditing(true);
-    const editUrl = `/api/edit/extract-audio?url=${encodeURIComponent(result.videoUrl)}`;
+    const editUrl = `${API_URL}/api/edit/extract-audio?url=${encodeURIComponent(result.videoUrl)}`;
     window.location.href = editUrl;
     setTimeout(() => setIsEditing(false), 3000);
   };
@@ -220,7 +222,7 @@ export default function App() {
     
     try {
       // 1. Fetch video and convert to base64
-      const videoResponse = await fetch(`/api/proxy-download?url=${encodeURIComponent(result.videoUrl)}`);
+      const videoResponse = await fetch(`${API_URL}/api/proxy-download?url=${encodeURIComponent(result.videoUrl)}`);
       if (!videoResponse.ok) throw new Error('Không thể tải video để tạo phụ đề');
       const blob = await videoResponse.blob();
       
@@ -283,7 +285,7 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\i1}[Không có tiếng]{\i0}
       }
 
       // 3. Send SRT to server to burn into video
-      const burnUrl = `/api/edit/burn-subtitles?url=${encodeURIComponent(result.videoUrl)}&srt=${encodeURIComponent(srtText)}`;
+      const burnUrl = `${API_URL}/api/edit/burn-subtitles?url=${encodeURIComponent(result.videoUrl)}&srt=${encodeURIComponent(srtText)}`;
       window.location.href = burnUrl;
       
       setTimeout(() => setIsEditing(false), 3000);
@@ -302,7 +304,7 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\i1}[Không có tiếng]{\i0}
     
     try {
       // 1. Fetch video and convert to base64
-      const videoResponse = await fetch(`/api/proxy-download?url=${encodeURIComponent(result.videoUrl)}`);
+      const videoResponse = await fetch(`${API_URL}/api/proxy-download?url=${encodeURIComponent(result.videoUrl)}`);
       if (!videoResponse.ok) throw new Error('Không thể tải video để phân tích');
       const blob = await videoResponse.blob();
       
