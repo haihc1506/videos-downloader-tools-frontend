@@ -7,7 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Download, Link as LinkIcon, Loader2, AlertCircle, Video, Image as ImageIcon, User, Scissors, Wand2, Music, MessageSquare, FileText, Copy, Check, ClipboardPaste, Zap, TrendingUp, RefreshCw } from 'lucide-react';
 import Markdown from 'react-markdown';
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI } from '@google/genai';
 
 const API_URL = process.env.API_URL || 'http://localhost:3000';
 
@@ -48,6 +48,28 @@ export default function App() {
   const [isTTSLoading, setIsTTSLoading] = useState(false);
   const [voiceoverAudio, setVoiceoverAudio] = useState<string | null>(null);
   const [selectedVoiceId, setSelectedVoiceId] = useState('pNInz6obpgDQGcFmaJgB'); // Adam - Default voice
+  const [availableVoices, setAvailableVoices] = useState<any[]>([]);
+
+  // Fetch available voices from backend proxy
+  useEffect(() => {
+    const fetchAvailableVoices = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/tts/voices`, {
+          method: 'GET',
+          headers: {
+            'Accept': 'application/json'
+          }
+        });
+        const data = await response.json();
+        setAvailableVoices(data.voices || []);
+        console.log('Available voices:', data.voices);
+      } catch (error) {
+        console.error('Error fetching available voices:', error);
+      }
+    };
+
+    fetchAvailableVoices();
+  }, []);
 
   // Token/Quota states
   const [geminiQuota, setGeminiQuota] = useState<{
@@ -858,7 +880,7 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                   <div key={idx} className="bg-white p-4 rounded-2xl shadow-sm border border-neutral-200/60 flex items-center gap-4">
                     <div className="w-16 h-16 bg-neutral-100 rounded-lg overflow-hidden shrink-0">
                       {res.success && res.data.coverUrl ? (
-                        <img src={res.data.coverUrl} className="w-full h-full object-cover" />
+                        <img src={res.data.coverUrl} alt={`Cover image for ${res.data.title}`} className="w-full h-full object-cover" />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-neutral-400">
                           {res.success ? <Video className="w-6 h-6" /> : <AlertCircle className="w-6 h-6 text-red-400" />}
@@ -1024,6 +1046,7 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                                   min="0"
                                   value={startTime}
                                   onChange={(e) => setStartTime(Number(e.target.value))}
+                                  title="Thời gian bắt đầu (giây)"
                                   className="w-full px-3 py-2 bg-white border border-blue-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                               </div>
@@ -1034,6 +1057,7 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                                   min="1"
                                   value={endTime}
                                   onChange={(e) => setEndTime(Number(e.target.value))}
+                                  title="Thời gian kết thúc (giây)"
                                   className="w-full px-3 py-2 bg-white border border-blue-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                               </div>
@@ -1121,12 +1145,15 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                                     <select 
                                       value={selectedVoiceId}
                                       onChange={(e) => setSelectedVoiceId(e.target.value)}
+                                      title="Chọn giọng nói"
                                       className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                     >
-                                      <option value="DVQIYWzpAqd5qcoIlirg">MyDuyen</option>
-                                      <option value="pNInz6obpgDQGcFmaJgB">Adam</option>
-                                      <option value="iP95p4xoKVk53GoZ742B">Chris</option>
-                                      <option value="hpp4J3VqNfWAUOO0d1Us">Bella</option>
+                                      <option value="">-- Chọn giọng nói --</option>
+                                      {availableVoices.map(voice => (
+                                        <option key={voice.voice_id} value={voice.voice_id}>
+                                          {voice.name?.split('-')[0].trim().concat(' - ',  voice.labels.gender === 'male' ? 'Nam' : 'Nữ', ' - ', voice.labels.use_case)}
+                                        </option>
+                                      ))}
                                     </select>
                                   </div>
 
@@ -1200,6 +1227,7 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                             <button
                               onClick={() => handleDownload(img, `${result.title || 'image'}_${idx + 1}.jpg`)}
                               className="p-3 bg-white text-neutral-900 rounded-full hover:scale-105 transition-transform"
+                              title="Tải hình ảnh"
                             >
                               <Download className="w-5 h-5" />
                             </button>
