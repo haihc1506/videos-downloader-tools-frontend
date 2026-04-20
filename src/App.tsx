@@ -1123,6 +1123,7 @@ Chỉ trả về nội dung kịch bản bằng tiếng Việt.`;
                                       onChange={(e) => setSelectedVoiceId(e.target.value)}
                                       className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                     >
+                                      <option value="DVQIYWzpAqd5qcoIlirg">MyDuyen</option>
                                       <option value="pNInz6obpgDQGcFmaJgB">Adam</option>
                                       <option value="iP95p4xoKVk53GoZ742B">Chris</option>
                                       <option value="hpp4J3VqNfWAUOO0d1Us">Bella</option>
