@@ -283,9 +283,16 @@ export default function App() {
       }
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
+      const disposition = response.headers.get('Content-Disposition');
+      let filename = 'auto_cut_video.zip';
+
+      if (disposition && disposition.includes('filename=')) {
+        filename = disposition.split('filename=')[1].replace(/"/g, '');
+      }
+      
       const a = document.createElement("a");
       a.href = downloadUrl;
-      a.download = `auto_cut_video.mp4`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(downloadUrl);
