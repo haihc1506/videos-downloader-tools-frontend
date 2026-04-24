@@ -222,7 +222,7 @@ export default function App() {
 
   const handleDownload = async (downloadUrl: string, filename: string) => {
     if (customWatermarkType === "none") {
-      const proxyUrl = `${API_URL}/api/proxy-download?url=${encodeURIComponent(downloadUrl)}&filename=${encodeURIComponent(filename)}`;
+      const proxyUrl = `${API_URL}/api/download/proxy-download?url=${encodeURIComponent(downloadUrl)}&filename=${encodeURIComponent(filename)}`;
       window.location.href = proxyUrl;
       return;
     }
