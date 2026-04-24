@@ -144,7 +144,7 @@ export default function App() {
           return;
         }
 
-        const response = await fetch(`${API_URL}/api/bulk-download`, {
+        const response = await fetch(`${API_URL}/api/download/bulk-download`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ urls, noWatermark }),
