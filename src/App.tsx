@@ -1,26 +1,13 @@
-import React, { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import React, { useState, useEffect, useRef } from "react";
 import {
-  Download,
-  Link as LinkIcon,
-  Loader2,
-  AlertCircle,
-  Video,
-  Image as ImageIcon,
-  User,
-  Scissors,
-  Wand2,
-  Music,
-  MessageSquare,
-  FileText,
-  Copy,
-  Check,
-  ClipboardPaste,
-  Zap,
-  TrendingUp,
-  RefreshCw,
+  Activity, AlertCircle, ArrowRight, ArrowUp, Captions, Check, Clapperboard,
+  ClipboardPaste, Copy, Download, Film, FolderOpen, Image as ImageIcon,
+  Languages, Link as LinkIcon, List, Loader2, Mic, Music, Music2, Play, RefreshCw,
+  Scissors, SlidersHorizontal, Upload, Video, Wand2,
 } from "lucide-react";
 import Markdown from "react-markdown";
+import AiModelSettings, { loadModelSelections, saveModelSelections, type ModelCatalogs } from "./AiModelSettings";
+import DubbingControls from "./DubbingControls";
 
 const API_URL = process.env.API_URL || "http://localhost:3000";
 
@@ -30,6 +17,7 @@ interface MediaResult {
   desc: string;
   author: string;
   videoUrl?: string;
+  watermarkWarning?: string;
   coverUrl?: string;
   images?: string[];
 }
@@ -50,8 +38,12 @@ export default function App() {
   const [isBulkMode, setIsBulkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
   const [result, setResult] = useState<MediaResult | null>(null);
-  const [bulkResults, setBulkResults] = useState<any[]>([]);
+  const [bulkResults, setBulkResults] = useState<Array<
+    | { url: string; success: true; data: MediaResult }
+    | { url: string; success: false; error: string; data?: never }
+  >>([]);
   const [noWatermark, setNoWatermark] = useState(true);
 
   // Custom Watermark states
@@ -77,6 +69,30 @@ export default function App() {
   ); // Adam - Default voice
   const [availableVoices, setAvailableVoices] = useState<Voice[]>([]);
 
+  // Token/Quota states
+  const [geminiQuota, setGeminiQuota] = useState<{
+    available: boolean;
+    error?: string;
+  } | null>(null);
+  const [elevenLabsQuota, setElevenLabsQuota] = useState<{
+    characterLimit?: number;
+    characterCount?: number;
+    percentageUsed?: number;
+    error?: string;
+  } | null>(null);
+  const [isCheckingQuota, setIsCheckingQuota] = useState(false);
+  const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null);
+  const [modelSelections, setModelSelections] = useState(loadModelSelections);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    saveModelSelections(modelSelections);
+  }, [modelSelections]);
+
+  useEffect(() => {
+    if (result || bulkResults.length) resultHeading.current?.focus();
+  }, [result, bulkResults]);
+
   // get elevenlabs voice list from server
   useEffect(() => {
     const fetchVoices = async () => {
@@ -101,33 +117,23 @@ export default function App() {
     fetchVoices();
   }, []);
 
-  // Token/Quota states
-  const [geminiQuota, setGeminiQuota] = useState<{
-    available: boolean;
-    error?: string;
-  } | null>(null);
-  const [elevenLabsQuota, setElevenLabsQuota] = useState<{
-    characterLimit?: number;
-    characterCount?: number;
-    percentageUsed?: number;
-    error?: string;
-  } | null>(null);
-  const [isCheckingQuota, setIsCheckingQuota] = useState(false);
-
   const handleFetch = async (e: React.FormEvent) => {
     e.preventDefault();
     const currentUrl = isBulkMode ? bulkUrls : url;
     if (!currentUrl.trim()) {
-      setError(
+      setFormError(
         isBulkMode
           ? "Vui lòng nhập danh sách link"
-          : "Vui lòng nhập link Xiaohongshu hoặc TikTok",
+          : "Vui lòng nhập link video hoặc bài đăng.",
       );
       return;
     }
 
     setIsLoading(true);
+    setFormError("");
     setError("");
+    setVoiceoverScript("");
+    setVoiceoverAudio(null);
     setResult(null);
     setBulkResults([]);
     setShowEditor(false);
@@ -139,7 +145,7 @@ export default function App() {
           .map((u) => u.trim())
           .filter((u) => u.length > 0);
         if (urls.length === 0) {
-          setError("Vui lòng nhập ít nhất một link");
+          setFormError("Vui lòng nhập ít nhất một link");
           setIsLoading(false);
           return;
         }
@@ -175,7 +181,7 @@ export default function App() {
         setResult(data);
       }
     } catch (err: any) {
-      setError(err.message || "Không thể kết nối đến server");
+      setFormError(err.message || "Không thể kết nối đến server");
     } finally {
       setIsLoading(false);
     }
@@ -188,6 +194,7 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
+      setFormError("");
       setBulkUrls(content);
       setIsBulkMode(true);
     };
@@ -197,6 +204,7 @@ export default function App() {
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
+      setFormError("");
       if (isBulkMode) {
         setBulkUrls(text);
       } else {
@@ -204,7 +212,7 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed to read clipboard:", err);
-      setError("Không thể truy cập clipboard. Vui lòng dán thủ công.");
+      setFormError("Không thể truy cập clipboard. Vui lòng dán thủ công.");
     }
   };
 
@@ -220,8 +228,9 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const handleDownload = async (downloadUrl: string, filename: string) => {
-    if (customWatermarkType === "none") {
+  const handleDownload = async (downloadUrl: string, filename: string, applyWatermark = true) => {
+    setError("");
+    if (!applyWatermark || customWatermarkType === "none") {
       const proxyUrl = `${API_URL}/api/download/proxy-download?url=${encodeURIComponent(downloadUrl)}&filename=${encodeURIComponent(filename)}`;
       window.location.href = proxyUrl;
       return;
@@ -378,7 +387,7 @@ export default function App() {
       const aiResponse = await fetch(`${API_URL}/api/ai/generate-subtitle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl: result.videoUrl }),
+        body: JSON.stringify({ videoUrl: result.videoUrl, modelId: modelSelections.subtitle || undefined }),
       });
 
       if (!aiResponse.ok) {
@@ -386,10 +395,10 @@ export default function App() {
         throw new Error(errorData.error || "Lỗi khi AI tạo phụ đề");
       }
 
-      const { srt } = await aiResponse.json();
+      const { srt: ass } = await aiResponse.json();
 
       // BƯỚC 2: Gọi Backend để thực hiện gắn phụ đề (Burn subtitles)
-      const burnUrl = `${API_URL}/api/edit/burn-subtitles?url=${encodeURIComponent(result.videoUrl)}&srt=${encodeURIComponent(srt)}`;
+      const burnUrl = `${API_URL}/api/edit/burn-subtitles?url=${encodeURIComponent(result.videoUrl)}&ass=${encodeURIComponent(ass)}`;
 
       // Sử dụng cơ chế Fetch Blob để tải file (Giống handleTrim của bạn)
       const videoResponse = await fetch(burnUrl);
@@ -414,8 +423,10 @@ export default function App() {
       setIsEditing(false);
     }
   };
+
   const handleVoiceoverRewrite = async () => {
     if (!result?.videoUrl) return;
+
     setIsEditing(true);
     setVoiceoverScript("");
     setError("");
@@ -425,7 +436,7 @@ export default function App() {
       const aiResponse = await fetch(`${API_URL}/api/ai/rewrite-voiceover`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl: result.videoUrl }), // Gửi URL proxy nếu cần
+        body: JSON.stringify({ videoUrl: result.videoUrl, modelId: modelSelections.script || undefined }),
       });
 
       if (!aiResponse.ok) {
@@ -443,10 +454,14 @@ export default function App() {
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 2000);
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setIsCopied(true);
+      setTimeout(() => setIsCopied(false), 2000);
+    } catch {
+      setError("Không thể sao chép kịch bản. Bạn có thể chọn và sao chép văn bản thủ công.");
+    }
   };
 
   const handleConvertToVoice = async () => {
@@ -465,6 +480,7 @@ export default function App() {
         body: JSON.stringify({
           text: voiceoverScript,
           voiceId: selectedVoiceId,
+          modelId: modelSelections.speech || undefined,
         }),
       });
 
@@ -489,7 +505,8 @@ export default function App() {
         }
 
         throw new Error(
-          errorData.detail?.[0]?.msg ||
+          errorData.error ||
+            errorData.detail?.[0]?.msg ||
             errorData.message ||
             `Lỗi từ Eleven Labs: ${response.status} ${response.statusText}`,
         );
@@ -498,10 +515,6 @@ export default function App() {
       // Lúc này response.blob() sẽ nhận được đúng dữ liệu nhị phân MP3
       const audioBlob = await response.blob();
 
-      // Giải phóng URL cũ nếu có để tránh rò rỉ bộ nhớ
-      if (voiceoverAudio) {
-        window.URL.revokeObjectURL(voiceoverAudio);
-      }
       const audioUrl = window.URL.createObjectURL(audioBlob);
       setVoiceoverAudio(audioUrl);
       console.log("TTS conversion successful, audio URL:", audioUrl);
@@ -513,6 +526,12 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (voiceoverAudio) URL.revokeObjectURL(voiceoverAudio);
+    };
+  }, [voiceoverAudio]);
+
   const downloadVoiceoverAudio = () => {
     if (!voiceoverAudio) return;
     const a = document.createElement("a");
@@ -523,12 +542,14 @@ export default function App() {
     document.body.removeChild(a);
   };
 
-  const refreshAllQuotas = async () => {
+  const refreshAllQuotas = async (refresh = false) => {
     setIsCheckingQuota(true);
     try {
-      const response = await fetch(`${API_URL}/api/quota`);
+      const response = await fetch(`${API_URL}/api/quota${refresh ? "?refresh=1" : ""}`);
+      if (!response.ok) throw new Error("Không thể kiểm tra hạn mức và model AI.");
       const data = await response.json();
 
+      setModelCatalogs(data.models ?? null);
       setGeminiQuota(data.gemini);
       if (data.elevenlabs.available) {
         setElevenLabsQuota(data.elevenlabs);
@@ -537,6 +558,9 @@ export default function App() {
       }
     } catch (error) {
       console.error("Lỗi lấy quota:", error);
+      setModelCatalogs(null);
+      setGeminiQuota({ available: false, error: "Không thể kiểm tra kết nối." });
+      setElevenLabsQuota({ error: "Không thể kiểm tra kết nối." });
     } finally {
       setIsCheckingQuota(false);
     }
@@ -546,859 +570,331 @@ export default function App() {
     refreshAllQuotas();
   }, []);
 
+  const linkValue = isBulkMode ? bulkUrls : url;
+  const linkCount = bulkUrls.split(/[\n,]+/).filter((link) => link.trim()).length;
+  const hasResults = Boolean(result || bulkResults.length);
+  const busy = isLoading || isEditing || isTTSLoading;
+
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-red-200">
-      <div className="max-w-3xl mx-auto px-4 py-12 sm:px-6 lg:px-8">
-        {/* Header */}
-        <div className="text-center mb-12">
-          <motion.div
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="inline-flex items-center justify-center p-3 bg-red-100 rounded-2xl mb-4"
-          >
-            <Download className="w-8 h-8 text-red-600" />
-          </motion.div>
-          <motion.h1
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.1 }}
-            className="text-4xl font-bold tracking-tight text-neutral-950 mb-3"
-          >
-            Video Downloader
-          </motion.h1>
-          <motion.p
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.2 }}
-            className="text-lg text-neutral-500"
-          >
-            Tải video không logo & hình ảnh chất lượng cao từ Tiểu Hồng Thư và
-            TikTok
-          </motion.p>
+    <div className="app-shell">
+      <a className="skip-link" href="#download">Đến công cụ tải</a>
+      <header className="site-header">
+        <div className="page-width header-inner">
+          <a className="wordmark" href="#" aria-label="Clipdesk, về đầu trang">
+            <span className="brand-icon"><Clapperboard size={20} aria-hidden="true" /></span>
+            <span>Clipdesk<span className="brand-dot">.</span></span>
+          </a>
+          <nav className="header-nav" aria-label="Điều hướng chính">
+            <a className="nav-current" href="#download">Công cụ tải</a>
+            <a className="nav-quota" href="#quota"><Activity size={16} aria-hidden="true" /> Hạn mức API</a>
+          </nav>
         </div>
+      </header>
 
-        {/* Quota Status */}
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.25 }}
-          className="mb-8 p-4 bg-white rounded-xl border border-neutral-200 shadow-sm"
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <Zap className="w-5 h-5 text-amber-600" />
-              <h3 className="font-semibold text-neutral-900">
-                Trạng Thái API & Token
-              </h3>
-            </div>
-            <button
-              onClick={refreshAllQuotas}
-              disabled={isCheckingQuota}
-              className="p-1.5 hover:bg-neutral-100 rounded-lg transition-colors disabled:opacity-50"
-              title="Làm mới"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${isCheckingQuota ? "animate-spin" : ""}`}
-              />
-            </button>
+      <main className="page-width main-content">
+        <section className="hero" aria-labelledby="page-title">
+          <div className="hero-copy">
+            <h1 id="page-title">Tải video.<br /><span>Chỉnh sửa ngay.</span></h1>
+            <p>Dán link TikTok, Douyin hoặc Xiaohongshu để tải video, lưu ảnh và chỉnh sửa nội dung.</p>
+            <ul className="platforms" aria-label="Nền tảng được hỗ trợ">
+              <li><Music2 size={15} aria-hidden="true" /> TikTok</li>
+              <li><Video size={15} aria-hidden="true" /> Douyin</li>
+              <li><ImageIcon size={15} aria-hidden="true" /> Xiaohongshu</li>
+            </ul>
           </div>
+          <div className="hero-art" aria-hidden="true">
+            <div className="art-orbit art-orbit-outer" />
+            <div className="art-orbit art-orbit-inner" />
+            <div className="art-frame">
+              <span className="art-corner top-left" /><span className="art-corner top-right" />
+              <span className="art-corner bottom-left" /><span className="art-corner bottom-right" />
+              <div className="art-film"><div className="art-landscape" /></div>
+              <div className="art-play"><Play size={28} fill="currentColor" /></div>
+              <div className="art-timeline"><span /><span /><span /><span /><span /><span /></div>
+            </div>
+            <div className="art-float art-link"><LinkIcon size={22} /></div>
+            <div className="art-float art-download"><Download size={28} /></div>
+          </div>
+        </section>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Gemini Status */}
-            <div className="p-3 rounded-lg bg-blue-50 border border-blue-100">
-              <div className="flex items-center gap-2 mb-1">
-                <div
-                  className={`w-2 h-2 rounded-full ${geminiQuota?.available ? "bg-green-500" : "bg-red-500"}`}
-                ></div>
-                <span className="text-sm font-medium text-blue-900">
-                  Google Gemini
-                </span>
-              </div>
-              <p className="text-xs text-blue-700">
-                {geminiQuota?.available
-                  ? "✓ API Key hợp lệ"
-                  : `✗ ${geminiQuota?.error || "Chưa kiểm tra"}`}
-              </p>
+        <div className="work-grid">
+          <section id="download" className="panel download-panel" aria-labelledby="download-title">
+            <div className="section-heading">
+              <span className="section-icon"><LinkIcon size={21} aria-hidden="true" /></span>
+              <div><h2 id="download-title">Tải nội dung</h2><p>Bắt đầu bằng một link hoặc một danh sách.</p></div>
+            </div>
+            <div className="segmented" role="group" aria-label="Chế độ tải">
+              <button type="button" aria-pressed={!isBulkMode} disabled={isLoading} onClick={() => { setIsBulkMode(false); setFormError(""); }}>
+                <LinkIcon size={16} aria-hidden="true" /> Một link
+              </button>
+              <button type="button" aria-pressed={isBulkMode} disabled={isLoading} onClick={() => { setIsBulkMode(true); setFormError(""); }}>
+                <List size={17} aria-hidden="true" /> Hàng loạt
+              </button>
             </div>
 
-            {/* Eleven Labs Status */}
-            <div className="p-3 rounded-lg bg-purple-50 border border-purple-100">
-              <div className="flex items-center gap-2 mb-1">
-                <div
-                  className={`w-2 h-2 rounded-full ${elevenLabsQuota && !elevenLabsQuota.error ? "bg-green-500" : "bg-red-500"}`}
-                ></div>
-                <span className="text-sm font-medium text-purple-900">
-                  Eleven Labs TTS
-                </span>
-              </div>
-              {elevenLabsQuota?.error ? (
-                <p className="text-xs text-purple-700">
-                  ✗ {elevenLabsQuota.error}
-                </p>
-              ) : elevenLabsQuota?.characterLimit ? (
-                <>
-                  <p className="text-xs text-purple-700">
-                    {elevenLabsQuota.characterCount?.toLocaleString()} /{" "}
-                    {elevenLabsQuota.characterLimit?.toLocaleString()} ký tự
-                  </p>
-                  <div className="mt-1.5 w-full bg-purple-200 rounded-full h-1.5">
-                    <div
-                      className={`h-1.5 rounded-full transition-all ${
-                        (elevenLabsQuota.percentageUsed || 0) > 80
-                          ? "bg-red-500"
-                          : (elevenLabsQuota.percentageUsed || 0) > 60
-                            ? "bg-amber-500"
-                            : "bg-green-500"
-                      }`}
-                      style={{
-                        width: `${elevenLabsQuota.percentageUsed || 0}%`,
-                      }}
-                    ></div>
-                  </div>
-                  <p className="text-xs text-purple-700 mt-1">
-                    {elevenLabsQuota.percentageUsed}% sử dụng
-                  </p>
-                </>
-              ) : (
-                <p className="text-xs text-purple-700">Chưa kiểm tra</p>
-              )}
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Input Form */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.3 }}
-          className="space-y-4 mb-8"
-        >
-          <div className="flex items-center justify-center gap-4 mb-2">
-            <button
-              onClick={() => setIsBulkMode(false)}
-              className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${!isBulkMode ? "bg-red-600 text-white" : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"}`}
-            >
-              Tải đơn lẻ
-            </button>
-            <button
-              onClick={() => setIsBulkMode(true)}
-              className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${isBulkMode ? "bg-red-600 text-white" : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"}`}
-            >
-              Tải hàng loạt
-            </button>
-          </div>
-
-          <div className="bg-white p-2 rounded-2xl shadow-sm border border-neutral-200/60">
-            <form onSubmit={handleFetch} className="relative flex flex-col">
-              {!isBulkMode ? (
-                <div className="relative flex items-center w-full">
-                  <div className="absolute left-4 text-neutral-400">
-                    <LinkIcon className="w-5 h-5" />
-                  </div>
-                  <input
-                    type="text"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder="Dán link Xiaohongshu, TikTok hoặc Douyin vào đây..."
-                    className="w-full py-4 pl-12 pr-40 bg-transparent border-none focus:ring-0 text-neutral-800 placeholder:text-neutral-400 outline-none"
-                    disabled={isLoading}
-                  />
-                  <button
-                    type="button"
-                    onClick={handlePaste}
-                    className="absolute right-4 p-2 text-neutral-400 hover:text-red-600 transition-colors flex items-center gap-1 text-xs font-medium"
-                    title="Dán từ clipboard"
-                  >
-                    <ClipboardPaste className="w-4 h-4" />
-                    Dán
-                  </button>
-                </div>
-              ) : (
-                <div className="p-2 relative">
-                  <textarea
-                    value={bulkUrls}
-                    onChange={(e) => setBulkUrls(e.target.value)}
-                    placeholder="Dán danh sách link (mỗi link một dòng hoặc cách nhau bởi dấu phẩy)..."
-                    className="w-full h-32 p-4 bg-neutral-50 rounded-xl border border-neutral-100 focus:ring-2 focus:ring-red-500 outline-none resize-none text-sm"
-                    disabled={isLoading}
-                  />
-                  <button
-                    type="button"
-                    onClick={handlePaste}
-                    className="absolute top-4 right-4 p-2 bg-white/80 backdrop-blur shadow-sm border border-neutral-200 text-neutral-500 hover:text-red-600 rounded-lg transition-colors flex items-center gap-1 text-xs font-medium"
-                    title="Dán từ clipboard"
-                  >
-                    <ClipboardPaste className="w-4 h-4" />
-                    Dán
-                  </button>
-                  <div className="mt-2 flex items-center justify-between">
-                    <label className="text-xs text-neutral-500 cursor-pointer hover:text-red-600 flex items-center gap-1">
-                      <input
-                        type="file"
-                        accept=".txt"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                      />
-                      <LinkIcon className="w-3 h-3" />
-                      Tải lên từ file .txt
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={
-                  isLoading || (isBulkMode ? !bulkUrls.trim() : !url.trim())
-                }
-                className={`mt-2 w-full py-3 bg-red-600 hover:bg-red-700 text-white font-medium rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2`}
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Đang xử lý...</span>
-                  </>
+            <form onSubmit={handleFetch} aria-busy={isLoading}>
+              <label className="field-label" htmlFor="media-link">{isBulkMode ? "Danh sách link" : "Link video hoặc bài đăng"}</label>
+              <div className={`link-field ${isBulkMode ? "link-field-bulk" : ""} ${formError ? "is-invalid" : ""}`}>
+                {!isBulkMode && <LinkIcon size={19} className="field-icon" aria-hidden="true" />}
+                {isBulkMode ? (
+                  <textarea id="media-link" value={bulkUrls} rows={4} placeholder={"https://www.tiktok.com/…\nhttps://www.xiaohongshu.com/…"}
+                    onChange={(event) => { setBulkUrls(event.target.value); setFormError(""); }}
+                    aria-invalid={Boolean(formError)} aria-describedby={formError ? "link-hint link-error" : "link-hint"} />
                 ) : (
-                  <span>
-                    {isBulkMode ? "Bắt đầu tải hàng loạt" : "Lấy dữ liệu"}
-                  </span>
+                  <input id="media-link" value={url} type="text" inputMode="url" autoComplete="off" spellCheck={false}
+                    placeholder="https://www.tiktok.com/…"
+                    onChange={(event) => { setUrl(event.target.value); setFormError(""); }}
+                    aria-invalid={Boolean(formError)} aria-describedby={formError ? "link-hint link-error" : "link-hint"} />
                 )}
+                <button className="button button-quiet paste-button" type="button" onClick={handlePaste}>
+                  <ClipboardPaste size={17} aria-hidden="true" /> Dán link
+                </button>
+              </div>
+              <div className="form-meta">
+                <p id="link-hint">{isBulkMode ? "Mỗi link một dòng hoặc cách nhau bằng dấu phẩy." : "Hỗ trợ cả link chia sẻ rút gọn."}</p>
+                {isBulkMode && <span className="link-count">{linkCount} link</span>}
+              </div>
+              {isBulkMode && (
+                <label className="button button-secondary upload-button">
+                  <Upload size={16} aria-hidden="true" /> Nhập tệp .txt hoặc .csv
+                  <input type="file" accept=".txt,.csv" onChange={handleFileUpload} />
+                </label>
+              )}
+              {formError && <p id="link-error" className="inline-error" role="alert"><AlertCircle size={17} aria-hidden="true" />{formError}</p>}
+              <button className="button button-primary submit-button" disabled={busy} type="submit">
+                {isLoading ? <Loader2 className="spin" size={19} aria-hidden="true" /> : <ArrowRight size={20} aria-hidden="true" />}
+                {isLoading ? "Đang tìm nội dung…" : "Lấy nội dung"}
               </button>
             </form>
-          </div>
-          <div className="flex flex-col items-center gap-4 px-4">
-            <label className="relative inline-flex items-center cursor-pointer group">
-              <input
-                type="checkbox"
-                className="sr-only peer"
-                checked={noWatermark}
-                onChange={(e) => setNoWatermark(e.target.checked)}
-              />
-              <div className="w-11 h-6 bg-neutral-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
-              <span className="ml-3 text-sm font-medium text-neutral-600 group-hover:text-neutral-900 transition-colors">
-                Tải không logo (No Watermark)
-              </span>
+          </section>
+
+          <aside className="panel options-panel" aria-labelledby="options-title">
+            <div className="section-heading">
+              <span className="section-icon section-icon-soft"><SlidersHorizontal size={21} aria-hidden="true" /></span>
+              <div><h2 id="options-title">Tùy chọn tải</h2><p>Áp dụng cho yêu cầu tiếp theo.</p></div>
+            </div>
+            <label className="option-row switch-label">
+              <span><strong>Ưu tiên bản không logo</strong><small>Khi nền tảng có hỗ trợ.</small></span>
+              <input className="switch" type="checkbox" checked={noWatermark} onChange={(event) => setNoWatermark(event.target.checked)} />
             </label>
-
-            <div className="w-full max-w-md bg-white p-4 rounded-2xl border border-neutral-200 shadow-sm space-y-3">
-              <div className="flex items-center gap-2 text-neutral-800 font-semibold text-sm">
-                <Wand2 className="w-4 h-4 text-red-600" />
-                <span>Chèn Watermark riêng</span>
-              </div>
-
-              <div className="flex gap-2">
-                {(["none", "text", "image"] as const).map((type) => (
-                  <button
-                    key={type}
-                    onClick={() => setCustomWatermarkType(type)}
-                    className={`flex-1 py-2 rounded-lg text-xs font-medium border transition-all ${
-                      customWatermarkType === type
-                        ? "bg-red-50 border-red-200 text-red-600"
-                        : "bg-neutral-50 border-neutral-100 text-neutral-500 hover:bg-neutral-100"
-                    }`}
-                  >
-                    {type === "none"
-                      ? "Không"
-                      : type === "text"
-                        ? "Chữ"
-                        : "Hình ảnh"}
-                  </button>
-                ))}
-              </div>
-
+            <div className="option-row watermark-row">
+              <label className="field-label" htmlFor="watermark-mode">Watermark tùy chỉnh</label>
+              <select id="watermark-mode" value={customWatermarkType}
+                onChange={(event) => setCustomWatermarkType(event.target.value as typeof customWatermarkType)}>
+                <option value="none">Không thêm watermark</option>
+                <option value="text">Thêm chữ</option>
+                <option value="image">Thêm hình ảnh</option>
+              </select>
               {customWatermarkType === "text" && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                >
-                  <input
-                    type="text"
-                    value={watermarkText}
-                    onChange={(e) => setWatermarkText(e.target.value)}
-                    placeholder="Nhập nội dung watermark..."
-                    className="w-full p-2 text-sm bg-neutral-50 border border-neutral-100 rounded-lg focus:ring-2 focus:ring-red-500 outline-none"
-                  />
-                </motion.div>
+                <label className="stack-label">Nội dung watermark
+                  <input value={watermarkText} onChange={(event) => setWatermarkText(event.target.value)} placeholder="Nhập chữ hiển thị" />
+                </label>
               )}
-
               {customWatermarkType === "image" && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="space-y-2"
-                >
-                  <label className="flex flex-col items-center justify-center w-full h-20 border-2 border-dashed border-neutral-200 rounded-lg cursor-pointer hover:bg-neutral-50 transition-colors">
-                    <div className="flex flex-col items-center justify-center pt-5 pb-6">
-                      {watermarkImage ? (
-                        <img
-                          src={watermarkImage}
-                          alt="Watermark preview"
-                          className="h-12 object-contain"
-                        />
-                      ) : (
-                        <>
-                          <ImageIcon className="w-6 h-6 text-neutral-400 mb-1" />
-                          <p className="text-[10px] text-neutral-500">
-                            Tải ảnh logo (PNG/JPG)
-                          </p>
-                        </>
-                      )}
-                    </div>
-                    <input
-                      type="file"
-                      className="hidden"
-                      accept="image/*"
-                      onChange={handleWatermarkImageUpload}
-                    />
-                  </label>
-                </motion.div>
+                <label className="stack-label">Ảnh watermark
+                  <input type="file" accept="image/*" onChange={handleWatermarkImageUpload} />
+                  {watermarkImage && <img className="watermark-preview" alt="Xem trước ảnh watermark" src={watermarkImage} />}
+                </label>
               )}
             </div>
+          </aside>
+        </div>
+
+        <section id="results" className="results-section" aria-labelledby="result-title" aria-busy={isLoading}>
+          <div className="section-heading results-heading">
+            <span className="section-icon section-icon-soft"><FolderOpen size={21} aria-hidden="true" /></span>
+            <div><h2 id="result-title" ref={resultHeading} tabIndex={-1}>Kết quả</h2>
+              {Boolean(bulkResults.length) && <p>{bulkResults.filter((item) => item.success).length} / {bulkResults.length} link thành công</p>}
+            </div>
           </div>
-        </motion.div>
-
-        {/* Error Message */}
-        <AnimatePresence>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              className="overflow-hidden mb-8"
-            >
-              <div className="flex items-start gap-3 p-4 bg-red-50 text-red-700 rounded-xl border border-red-100">
-                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-                <p className="text-sm font-medium">{error}</p>
-              </div>
-            </motion.div>
+          {error && <p className="inline-error result-alert" role="alert"><AlertCircle size={18} aria-hidden="true" />{error}</p>}
+          {isEditing && <p className="operation-status" role="status"><Loader2 className="spin" size={18} aria-hidden="true" />Đang xử lý video…</p>}
+          {!hasResults && (
+            <div className="empty-state" role="status">
+              <span className="empty-icon">{isLoading ? <Loader2 className="spin" size={23} aria-hidden="true" /> : <Film size={23} aria-hidden="true" />}</span>
+              <div><strong>{isLoading ? "Đang lấy nội dung" : "Chưa có nội dung"}</strong>
+                <p>{isLoading ? "Kết quả sẽ hiện tại đây khi xử lý xong." : "Dán link và chọn Lấy nội dung để xem trước hoặc tải xuống."}</p></div>
+            </div>
           )}
-        </AnimatePresence>
 
-        {/* Results */}
-        <AnimatePresence>
-          {bulkResults.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="space-y-4 mb-8"
-            >
-              <h3 className="text-lg font-semibold text-neutral-900 px-2">
-                Kết quả tải hàng loạt ({bulkResults.length})
-              </h3>
-              <div className="grid grid-cols-1 gap-4">
-                {bulkResults.map((res, idx) => (
-                  <div
-                    key={idx}
-                    className="bg-white p-4 rounded-2xl shadow-sm border border-neutral-200/60 flex items-center gap-4"
-                  >
-                    <div className="w-16 h-16 bg-neutral-100 rounded-lg overflow-hidden shrink-0">
-                      {res.success && res.data.coverUrl ? (
-                        <img
-                          src={res.data.coverUrl}
-                          alt={`Cover image for ${res.data.title}`}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-neutral-400">
-                          {res.success ? (
-                            <Video className="w-6 h-6" />
-                          ) : (
-                            <AlertCircle className="w-6 h-6 text-red-400" />
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h4 className="text-sm font-medium text-neutral-900 truncate">
-                        {res.success ? res.data.title : "Lỗi tải video"}
-                      </h4>
-                      <p className="text-xs text-neutral-500 truncate">
-                        {res.url}
-                      </p>
-                      {!res.success && (
-                        <p className="text-xs text-red-500 mt-1">{res.error}</p>
-                      )}
-                    </div>
-                    {res.success && (
-                      <div className="flex gap-2">
-                        {res.data.videoUrl && (
-                          <button
-                            onClick={() =>
-                              handleDownload(
-                                res.data.videoUrl,
-                                `${res.data.title || "video"}.mp4`,
-                              )
-                            }
-                            className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100 transition-colors"
-                            title="Tải Video"
-                          >
-                            <Download className="w-5 h-5" />
-                          </button>
-                        )}
-                        {res.data.images && res.data.images.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {res.data.images
-                              .slice(0, 3)
-                              .map((img: string, i: number) => (
-                                <button
-                                  key={i}
-                                  onClick={() =>
-                                    handleDownload(img, `image_${i}.jpg`)
-                                  }
-                                  className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors"
-                                  title="Tải Ảnh"
-                                >
-                                  <ImageIcon className="w-5 h-5" />
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
+          {Boolean(bulkResults.length) && (
+            <ul className="bulk-list">
+              {bulkResults.map((item, index) => (
+                <li className="panel bulk-item" key={`${item.url}-${index}`}>
+                  <div className="bulk-thumbnail">
+                    {item.data?.coverUrl ? <img src={item.data.coverUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                      : item.success ? <Video size={21} aria-hidden="true" /> : <AlertCircle size={21} aria-hidden="true" />}
                   </div>
-                ))}
-              </div>
-            </motion.div>
+                  <div className="bulk-copy">
+                    <h3>{item.success ? item.data.title || "Nội dung tải về" : "Không lấy được nội dung"}</h3>
+                    <p>{item.url}</p>
+                    {!item.success && <p className="error-text">{item.error}</p>}
+                    {item.data?.watermarkWarning && <p role="status">{item.data.watermarkWarning}</p>}
+                  </div>
+                  {item.success && (
+                    <div className="bulk-actions">
+                      {item.data.videoUrl && (
+                        <button className="button button-primary" disabled={busy} onClick={() => handleDownload(item.data.videoUrl!, `${item.data.title || "video"}.mp4`)}>
+                          <Download size={17} aria-hidden="true" /> Tải video
+                        </button>
+                      )}
+                      {item.data.images?.map((image: string, imageIndex: number) => (
+                        <button className="button button-secondary" key={imageIndex} disabled={busy} onClick={() => handleDownload(image, `image_${imageIndex + 1}.jpg`, false)}>
+                          <ImageIcon size={16} aria-hidden="true" /> Ảnh {imageIndex + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
 
           {result && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="bg-white rounded-3xl shadow-sm border border-neutral-200/60 overflow-hidden"
-            >
-              <div className="p-6 border-b border-neutral-100">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h2 className="text-xl font-semibold text-neutral-900 line-clamp-2 mb-2">
-                      {result.title}
-                    </h2>
-                    <div className="flex items-center gap-2 text-sm text-neutral-500">
-                      <User className="w-4 h-4" />
-                      <span>{result.author}</span>
-                    </div>
-                  </div>
-                  <div className="shrink-0">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-neutral-100 text-neutral-700 text-xs font-medium rounded-full">
-                      {result.type === "video" ? (
-                        <Video className="w-3.5 h-3.5" />
-                      ) : (
-                        <ImageIcon className="w-3.5 h-3.5" />
-                      )}
-                      {result.type === "video" ? "Video" : "Hình ảnh"}
-                    </span>
+            <article className="panel media-result">
+              <div className="media-heading">
+                <div>
+                  <h3>{result.title || "Nội dung tải về"}</h3>
+                  {result.author && <p>{result.author}</p>}
+                </div>
+                <span className="media-type">{result.type === "video" ? <Video size={16} aria-hidden="true" /> : <ImageIcon size={16} aria-hidden="true" />}{result.type === "video" ? "Video" : "Hình ảnh"}</span>
+              </div>
+              {result.desc && <p className="media-description">{result.desc}</p>}
+              {result.watermarkWarning && <p className="media-description" role="status">{result.watermarkWarning}</p>}
+              {result.type === "video" && result.videoUrl && (
+                <div className="preview-layout">
+                  <video src={result.videoUrl} poster={result.coverUrl} controls preload="metadata" aria-label="Xem trước video" />
+                  <div className="preview-actions">
+                    <button className="button button-primary" disabled={busy} onClick={() => handleDownload(result.videoUrl!, `${result.title || "video"}.mp4`)}>
+                      <Download size={19} aria-hidden="true" /> Tải video
+                    </button>
+                    {result.coverUrl && <button className="button button-secondary" disabled={busy} onClick={() => handleDownload(result.coverUrl!, `${result.title || "cover"}.jpg`, false)}>
+                      <ImageIcon size={18} aria-hidden="true" /> Tải ảnh bìa
+                    </button>}
+                    <button className="button button-secondary" aria-expanded={showEditor} aria-controls={showEditor ? "editor" : undefined} onClick={() => setShowEditor(!showEditor)}>
+                      <Scissors size={18} aria-hidden="true" /> {showEditor ? "Đóng công cụ chỉnh sửa" : "Chỉnh sửa video"}
+                    </button>
                   </div>
                 </div>
-                {result.desc && (
-                  <p className="mt-4 text-sm text-neutral-600 line-clamp-3 whitespace-pre-wrap">
-                    {result.desc}
-                  </p>
-                )}
-              </div>
-
-              <div className="p-6 bg-neutral-50/50">
-                {result.type === "video" && result.videoUrl && (
-                  <div className="flex flex-col md:flex-row gap-6 items-start">
-                    <div className="w-full md:w-1/2 aspect-[3/4] bg-black rounded-2xl overflow-hidden relative">
-                      <video
-                        src={result.videoUrl}
-                        poster={result.coverUrl}
-                        controls
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="w-full md:w-1/2 flex flex-col gap-3">
-                      <button
-                        onClick={() =>
-                          handleDownload(
-                            result.videoUrl!,
-                            `${result.title || "video"}.mp4`,
-                          )
-                        }
-                        className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 text-white font-medium rounded-xl transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Download className="w-5 h-5" />
-                        Tải Video (Không Logo)
+              )}
+              {result.type === "image" && Boolean(result.images?.length) && (
+                <div className="gallery">
+                  {result.images?.map((image, index) => (
+                    <figure key={index}>
+                      <img src={image} alt={`Ảnh ${index + 1} từ bài đăng`} loading="lazy" referrerPolicy="no-referrer" />
+                      <button className="button button-secondary" disabled={busy} onClick={() => handleDownload(image, `${result.title || "image"}_${index + 1}.jpg`, false)}>
+                        <Download size={17} aria-hidden="true" /> Tải ảnh {index + 1}
                       </button>
-                      {result.coverUrl && (
-                        <button
-                          onClick={() =>
-                            handleDownload(
-                              result.coverUrl!,
-                              `${result.title || "cover"}.jpg`,
-                            )
-                          }
-                          className="w-full py-3 px-4 bg-white hover:bg-neutral-50 text-neutral-700 border border-neutral-200 font-medium rounded-xl transition-colors flex items-center justify-center gap-2"
-                        >
-                          <ImageIcon className="w-5 h-5" />
-                          Tải Ảnh Bìa
-                        </button>
-                      )}
-
-                      <div className="h-px bg-neutral-200 my-2"></div>
-
-                      <button
-                        onClick={() => setShowEditor(!showEditor)}
-                        className={`w-full py-3 px-4 font-medium rounded-xl transition-colors flex items-center justify-center gap-2 ${showEditor ? "bg-neutral-800 text-white hover:bg-neutral-900" : "bg-neutral-100 text-neutral-800 hover:bg-neutral-200"}`}
-                      >
-                        <Scissors className="w-5 h-5" />
-                        {showEditor
-                          ? "Đóng Công Cụ Chỉnh Sửa"
-                          : "Chỉnh Sửa Video"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Editor Panel */}
-                <AnimatePresence>
-                  {showEditor && result.type === "video" && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="overflow-hidden mt-6"
-                    >
-                      <div className="p-5 bg-white rounded-2xl border border-neutral-200 shadow-sm">
-                        <h3 className="font-semibold text-neutral-900 mb-4 flex items-center gap-2">
-                          <Wand2 className="w-5 h-5 text-purple-600" />
-                          Công Cụ Chỉnh Sửa Nâng Cao
-                        </h3>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                          {/* Auto Cut */}
-                          <div className="bg-purple-50 p-4 rounded-xl border border-purple-100">
-                            <h4 className="font-medium text-purple-900 mb-2">
-                              Tự Động Cắt Phân Cảnh
-                            </h4>
-                            <p className="text-sm text-purple-700 mb-4">
-                              AI sẽ tự động nhận diện các cảnh quay khác nhau
-                              trong video và cắt chúng thành các đoạn clip nhỏ
-                              (tải về dưới dạng file .zip).
-                            </p>
-                            <button
-                              onClick={handleAutoCut}
-                              disabled={isEditing}
-                              className="w-full py-2.5 px-4 bg-purple-600 hover:bg-purple-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                              {isEditing ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Wand2 className="w-4 h-4" />
-                              )}
-                              Bắt Đầu Cắt Tự Động
-                            </button>
-                          </div>
-
-                          {/* Manual Trim */}
-                          <div className="bg-blue-50 p-4 rounded-xl border border-blue-100">
-                            <h4 className="font-medium text-blue-900 mb-2">
-                              Cắt Video Thủ Công
-                            </h4>
-                            <p className="text-sm text-blue-700 mb-4">
-                              Chọn thời gian bắt đầu và kết thúc để cắt ra đoạn
-                              video bạn mong muốn.
-                            </p>
-                            <div className="flex items-center gap-3 mb-4">
-                              <div className="flex-1">
-                                <label className="block text-xs font-medium text-blue-800 mb-1">
-                                  Từ (giây)
-                                </label>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  value={startTime}
-                                  onChange={(e) =>
-                                    setStartTime(Number(e.target.value))
-                                  }
-                                  title="Thời gian bắt đầu (giây)"
-                                  className="w-full px-3 py-2 bg-white border border-blue-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                              </div>
-                              <div className="flex-1">
-                                <label className="block text-xs font-medium text-blue-800 mb-1">
-                                  Đến (giây)
-                                </label>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  value={endTime}
-                                  onChange={(e) =>
-                                    setEndTime(Number(e.target.value))
-                                  }
-                                  title="Thời gian kết thúc (giây)"
-                                  className="w-full px-3 py-2 bg-white border border-blue-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                />
-                              </div>
-                            </div>
-                            <button
-                              onClick={handleTrim}
-                              disabled={isEditing || startTime >= endTime}
-                              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                              {isEditing ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Scissors className="w-4 h-4" />
-                              )}
-                              Cắt Video
-                            </button>
-                          </div>
-
-                          {/* Extract Audio */}
-                          <div className="bg-green-50 p-4 rounded-xl border border-green-100">
-                            <h4 className="font-medium text-green-900 mb-2">
-                              Trích Xuất Âm Thanh (MP3)
-                            </h4>
-                            <p className="text-sm text-green-700 mb-4">
-                              Tách lấy phần âm thanh/nhạc nền từ video và tải về
-                              dưới định dạng MP3 chất lượng cao.
-                            </p>
-                            <button
-                              onClick={handleExtractAudio}
-                              disabled={isEditing}
-                              className="w-full py-2.5 px-4 bg-green-600 hover:bg-green-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                              {isEditing ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Music className="w-4 h-4" />
-                              )}
-                              Tải Âm Thanh (MP3)
-                            </button>
-                          </div>
-
-                          {/* Auto Subtitle */}
-                          <div className="bg-orange-50 p-4 rounded-xl border border-orange-100">
-                            <h4 className="font-medium text-orange-900 mb-2">
-                              Tự Động Thêm Phụ Đề
-                            </h4>
-                            <p className="text-sm text-orange-700 mb-4">
-                              AI sẽ phân tích giọng nói trong video, tạo phụ đề
-                              khớp với âm thanh và gắn trực tiếp vào video.
-                            </p>
-                            <button
-                              onClick={handleAutoSubtitle}
-                              disabled={isEditing}
-                              className="w-full py-2.5 px-4 bg-orange-600 hover:bg-orange-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                              {isEditing ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <MessageSquare className="w-4 h-4" />
-                              )}
-                              Tạo & Tải Video Phụ Đề
-                            </button>
-                          </div>
-
-                          {/* Voiceover Rewrite */}
-                          <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-100 sm:col-span-2">
-                            <h4 className="font-medium text-emerald-900 mb-2">
-                              Viết Lại Voiceover (AI Phân Tích)
-                            </h4>
-                            <p className="text-sm text-emerald-700 mb-4">
-                              AI sẽ xem video, phân tích nội dung hình ảnh và
-                              viết lại kịch bản lời thoại tiếng Việt bám sát
-                              thời lượng video.
-                            </p>
-                            <button
-                              onClick={handleVoiceoverRewrite}
-                              disabled={isEditing}
-                              className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                              {isEditing ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <FileText className="w-4 h-4" />
-                              )}
-                              Phân Tích & Viết Lại Kịch Bản
-                            </button>
-
-                            {voiceoverScript && (
-                              <motion.div
-                                initial={{ opacity: 0, y: 10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                className="mt-4 p-4 bg-white rounded-xl border border-emerald-200 relative group"
-                              >
-                                <button
-                                  onClick={() =>
-                                    copyToClipboard(voiceoverScript)
-                                  }
-                                  className="absolute top-2 right-2 p-2 bg-neutral-100 hover:bg-neutral-200 rounded-lg transition-colors text-neutral-600"
-                                  title="Sao chép kịch bản"
-                                >
-                                  {isCopied ? (
-                                    <Check className="w-4 h-4 text-green-600" />
-                                  ) : (
-                                    <Copy className="w-4 h-4" />
-                                  )}
-                                </button>
-                                <div className="prose prose-sm max-w-none text-emerald-900 prose-headings:text-emerald-950 prose-strong:text-emerald-950">
-                                  <Markdown>{voiceoverScript}</Markdown>
-                                </div>
-
-                                {/* TTS Conversion Section */}
-                                <div className="mt-4 pt-4 border-t border-emerald-100">
-                                  <h5 className="text-sm font-medium text-emerald-900 mb-3">
-                                    Chuyển Voiceover Thành Âm Thanh (TTS)
-                                  </h5>
-
-                                  <div className="mb-3">
-                                    <label className="block text-xs font-medium text-emerald-800 mb-2">
-                                      Chọn Giọng Nói (Tiếng Việt)
-                                    </label>
-                                    <select
-                                      value={selectedVoiceId}
-                                      onChange={(e) =>
-                                        setSelectedVoiceId(e.target.value)
-                                      }
-                                      title="Chọn giọng nói"
-                                      className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                    >
-                                      <option value="">
-                                        -- Chọn giọng nói --
-                                      </option>
-                                      {availableVoices.map((voice) => (
-                                        <option
-                                          key={voice.voiceId}
-                                          value={voice.voiceId}
-                                        >
-                                          {voice.name
-                                            ?.split("-")[0]
-                                            .trim()
-                                            .concat(
-                                              " - ",
-                                              voice.labels.gender === "male"
-                                                ? "Nam"
-                                                : "Nữ",
-                                              " - ",
-                                              voice.labels.use_case,
-                                            )}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-
-                                  <button
-                                    onClick={handleConvertToVoice}
-                                    disabled={isTTSLoading}
-                                    className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50 text-sm"
-                                  >
-                                    {isTTSLoading ? (
-                                      <>
-                                        <Loader2 className="w-4 h-4 animate-spin" />
-                                        Đang Chuyển Đổi...
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Music className="w-4 h-4" />
-                                        Chuyển Thành Âm Thanh (Eleven Labs)
-                                      </>
-                                    )}
-                                  </button>
-
-                                  {voiceoverAudio && (
-                                    <motion.div
-                                      initial={{ opacity: 0, y: 10 }}
-                                      animate={{ opacity: 1, y: 0 }}
-                                      className="mt-3 p-3 bg-emerald-50 rounded-lg border border-emerald-200"
-                                    >
-                                      <p className="text-xs font-medium text-emerald-900 mb-2">
-                                        Nghe Trước Âm Thanh:
-                                      </p>
-                                      <audio
-                                        key={voiceoverAudio} // Thêm key để player reset khi có audio mới
-                                        src={voiceoverAudio}
-                                        controls
-                                        className="w-full mb-2"
-                                        style={{
-                                          filter: "brightness(0.95)",
-                                        }}
-                                      />
-
-                                      <button
-                                        onClick={downloadVoiceoverAudio}
-                                        className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
-                                      >
-                                        <Download className="w-4 h-4" />
-                                        Tải Âm Thanh (MP3)
-                                      </button>
-                                    </motion.div>
-                                  )}
-                                </div>
-                              </motion.div>
-                            )}
-                          </div>
-                        </div>
+                    </figure>
+                  ))}
+                </div>
+              )}
+              {result.videoUrl && (
+                <section id="editor" className="editor" aria-labelledby="editor-title" aria-busy={isEditing} hidden={!showEditor}>
+                  <h4 id="editor-title">Công cụ chỉnh sửa</h4>
+                  <div className="editor-grid">
+                    <EditorTool icon={Wand2} title="Chia cảnh tự động" description="Chia video theo cảnh và tải các đoạn dưới dạng ZIP.">
+                      <button className="button button-secondary" disabled={busy} onClick={handleAutoCut}>Chia cảnh</button>
+                    </EditorTool>
+                    <EditorTool icon={Scissors} title="Cắt theo thời gian" description="Chọn điểm bắt đầu và kết thúc theo giây.">
+                      <div className="time-inputs">
+                        <label className="stack-label">Từ (giây)<input type="number" min="0" step="any" value={startTime} onChange={(event) => setStartTime(Number(event.target.value))} /></label>
+                        <label className="stack-label">Đến (giây)<input type="number" min="0" step="any" value={endTime} onChange={(event) => setEndTime(Number(event.target.value))} /></label>
                       </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {result.type === "image" && result.images && (
-                  <div className="space-y-6">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                      {result.images.map((img, idx) => (
-                        <div
-                          key={idx}
-                          className="group relative aspect-[3/4] bg-neutral-200 rounded-xl overflow-hidden"
-                        >
-                          <img
-                            src={img}
-                            alt={`Image ${idx + 1}`}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <button
-                              onClick={() =>
-                                handleDownload(
-                                  img,
-                                  `${result.title || "image"}_${idx + 1}.jpg`,
-                                )
-                              }
-                              className="p-3 bg-white text-neutral-900 rounded-full hover:scale-105 transition-transform"
-                              title="Tải hình ảnh"
-                            >
-                              <Download className="w-5 h-5" />
+                      <button className="button button-secondary" disabled={busy || startTime < 0 || startTime >= endTime} onClick={handleTrim}>Cắt video</button>
+                    </EditorTool>
+                    <EditorTool icon={Music} title="Tách âm thanh" description="Tải phần âm thanh từ video dưới định dạng MP3.">
+                      <button className="button button-secondary" disabled={busy} onClick={handleExtractAudio}>Tải MP3</button>
+                    </EditorTool>
+                    <EditorTool icon={Captions} title="Phụ đề tự động" description="Tạo phụ đề bằng Gemini và ghép vào video.">
+                      <button className="button button-secondary" disabled={busy} onClick={handleAutoSubtitle}>Tạo và tải video</button>
+                    </EditorTool>
+                    <EditorTool icon={Languages} title="Dịch và lồng tiếng tự động" description="Tự nhận diện ngôn ngữ gốc, dịch lời thoại và ghép tiếng mới vào video." wide>
+                      <DubbingControls key={result.videoUrl} apiUrl={API_URL} videoUrl={result.videoUrl}
+                        modelId={modelSelections.dubbing || undefined} disabled={busy} />
+                    </EditorTool>
+                    <EditorTool icon={Mic} title="Kịch bản và giọng đọc" description="Phân tích video để viết lời thoại tiếng Việt, sau đó tạo giọng đọc với ElevenLabs." wide>
+                      <button className="button button-secondary" disabled={busy} onClick={handleVoiceoverRewrite}>Tạo kịch bản</button>
+                      {voiceoverScript && (
+                        <div className="script-panel">
+                          <div className="script-heading">
+                            <h5>Kịch bản</h5>
+                            <button className="button button-quiet" onClick={() => copyToClipboard(voiceoverScript)}>
+                              {isCopied ? <Check size={17} aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}{isCopied ? "Đã sao chép" : "Sao chép"}
                             </button>
                           </div>
+                          <div className="markdown"><Markdown>{voiceoverScript}</Markdown></div>
+                          <div className="voice-controls">
+                            <label className="stack-label" htmlFor="voice-select">Giọng đọc
+                              <select id="voice-select" value={selectedVoiceId} onChange={(event) => setSelectedVoiceId(event.target.value)}>
+                                {!availableVoices.some((voice) => voice.voiceId === selectedVoiceId) && <option value={selectedVoiceId}>Adam (mặc định)</option>}
+                                {availableVoices.map((voice) => <option key={voice.voiceId} value={voice.voiceId}>{voice.name}</option>)}
+                              </select>
+                            </label>
+                            <button className="button button-primary" disabled={busy || !selectedVoiceId} onClick={handleConvertToVoice}>
+                              {isTTSLoading && <Loader2 className="spin" size={17} aria-hidden="true" />}{isTTSLoading ? "Đang tạo âm thanh…" : "Tạo âm thanh"}
+                            </button>
+                          </div>
+                          {voiceoverAudio && <div className="voice-player">
+                            <audio key={voiceoverAudio} src={voiceoverAudio} controls aria-label="Nghe trước giọng đọc" />
+                            <button className="button button-secondary" onClick={downloadVoiceoverAudio}><Download size={17} aria-hidden="true" />Tải giọng đọc MP3</button>
+                          </div>}
                         </div>
-                      ))}
-                    </div>
-                    <div className="flex justify-end">
-                      <p className="text-sm text-neutral-500">
-                        Tìm thấy {result.images.length} hình ảnh
-                      </p>
-                    </div>
+                      )}
+                    </EditorTool>
                   </div>
+                </section>
+              )}
+            </article>
+          )}
+        </section>
+
+        <section id="quota" className="panel quota-panel" aria-labelledby="quota-title" aria-busy={isCheckingQuota}>
+          <div className="quota-header">
+            <div className="section-heading">
+              <span className="section-icon section-icon-soft"><Activity size={21} aria-hidden="true" /></span>
+              <div><h2 id="quota-title">Hạn mức API</h2><p>Kết nối nhà cung cấp và kiểm tra model khả dụng.</p></div>
+            </div>
+            <button className="button button-secondary" type="button" onClick={() => refreshAllQuotas(true)} disabled={isCheckingQuota}>
+              <RefreshCw className={isCheckingQuota ? "spin" : ""} size={17} aria-hidden="true" />{isCheckingQuota ? "Đang kiểm tra" : "Kiểm tra lại"}
+            </button>
+          </div>
+          <div className="quota-grid" aria-live="polite">
+            <div className="quota-item"><span className={`status-dot ${geminiQuota?.available ? "status-online" : ""}`} aria-hidden="true" />
+              <div><strong>Google Gemini</strong><p>{geminiQuota?.available ? "Đã kết nối" : geminiQuota?.error || (isCheckingQuota ? "Đang kiểm tra…" : "Chưa kiểm tra")}</p></div>
+            </div>
+            <div className="quota-item"><span className={`status-dot ${elevenLabsQuota && !elevenLabsQuota.error ? "status-online" : ""}`} aria-hidden="true" />
+              <div><strong>ElevenLabs</strong><p>{elevenLabsQuota?.error || (elevenLabsQuota?.characterLimit
+                ? `${(elevenLabsQuota.characterCount ?? 0).toLocaleString("vi-VN")} / ${elevenLabsQuota.characterLimit.toLocaleString("vi-VN")} ký tự`
+                : elevenLabsQuota ? "Đã kết nối" : isCheckingQuota ? "Đang kiểm tra…" : "Chưa kiểm tra")}</p>
+                {Boolean(elevenLabsQuota?.characterLimit) && (
+                  <progress aria-label="Mức sử dụng ElevenLabs" max={elevenLabsQuota?.characterLimit} value={elevenLabsQuota?.characterCount ?? 0} />
                 )}
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Loading Overlay for Editing */}
-        <AnimatePresence>
-          {isEditing && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex flex-col items-center justify-center text-white p-6 text-center"
-            >
-              <div className="bg-white/10 p-8 rounded-3xl border border-white/20 flex flex-col items-center gap-4 max-w-sm w-full">
-                <Loader2 className="w-12 h-12 animate-spin text-red-500" />
-                <h3 className="text-xl font-bold">Đang xử lý video</h3>
-                <p className="text-sm text-neutral-300">
-                  Vui lòng chờ trong giây lát, chúng tôi đang xử lý yêu cầu của
-                  bạn...
-                </p>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+            </div>
+          </div>
+          <AiModelSettings catalogs={modelCatalogs} selections={modelSelections} checking={isCheckingQuota}
+            onSelect={(feature, model) => setModelSelections((current) => ({ ...current, [feature]: model }))} />
+        </section>
+      </main>
+      <footer className="site-footer"><div className="page-width"><span>Clipdesk</span><a href="#page-title">Về đầu trang <ArrowUp size={15} aria-hidden="true" /></a></div></footer>
     </div>
+  );
+}
+
+function EditorTool({ icon: Icon, title, description, children, wide }: {
+  icon: typeof Wand2;
+  title: string;
+  description: string;
+  children: React.ReactNode;
+  wide?: boolean;
+}) {
+  return (
+    <section className={`editor-tool ${wide ? "editor-tool-wide" : ""}`}>
+      <Icon size={20} aria-hidden="true" />
+      <h5>{title}</h5>
+      <p>{description}</p>
+      {children}
+    </section>
   );
 }
