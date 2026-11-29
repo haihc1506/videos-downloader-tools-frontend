@@ -14,15 +14,18 @@ export type ModelCatalogs = Record<(typeof functions)[number]["provider"], {
 }>;
 
 const storageKey = "clipdesk.ai-models";
+const deprecatedGeminiModels = new Set(["gemini-2.5-flash", "gemini-2.5-pro"]);
 
 export function loadModelSelections(): ModelSelections {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(storageKey) || "{}");
     if (!saved || typeof saved !== "object") return {};
     const selections: ModelSelections = {};
-    for (const { id } of functions) {
+    for (const { id, provider } of functions) {
       const value = (saved as Record<string, unknown>)[id];
-      if (typeof value === "string" && value) selections[id] = value;
+      if (typeof value === "string" && value && !(provider === "gemini" && deprecatedGeminiModels.has(value))) {
+        selections[id] = value;
+      }
     }
     return selections;
   } catch {
@@ -53,9 +56,11 @@ export default function AiModelSettings({ catalogs, selections, checking, onSele
       <div className="quota-grid">
         {functions.map(({ id, label, provider }) => {
           const catalog = catalogs?.[provider];
+          const models = (catalog?.models ?? []).filter((model) =>
+            provider !== "gemini" || !deprecatedGeminiModels.has(model.id));
           const selected = selections[id] ?? "";
-          const defaultModel = catalog?.models.find((model) => model.id === catalog.defaultModelId);
-          const unavailable = selected && !catalog?.models.some((model) => model.id === selected);
+          const defaultModel = models.find((model) => model.id === catalog?.defaultModelId);
+          const unavailable = selected && !models.some((model) => model.id === selected);
           const message = catalog?.error || (unavailable && catalog
             ? "Model đã lưu không còn trong danh sách. Bạn có thể chọn lại hoặc dùng Tự động."
             : "");
@@ -64,11 +69,11 @@ export default function AiModelSettings({ catalogs, selections, checking, onSele
             <div className="model-setting" key={id}>
               <label className="stack-label" htmlFor={fieldId}>{label}</label>
               <select id={fieldId} value={selected} onChange={(event) => onSelect(id, event.target.value)}
-                disabled={checking || (!selected && !catalog?.models.length)}
+                disabled={checking || (!selected && !models.length)}
                 aria-describedby={message ? `${fieldId}-status` : undefined}>
                 <option value="">{defaultModel ? `Tự động · ${defaultModel.name}` : "Tự động"}</option>
                 {unavailable && <option value={selected} disabled>{selected} (chưa xác nhận)</option>}
-                {catalog?.models.map((model) => <option value={model.id} key={model.id}>{model.name} · {model.id}</option>)}
+                {models.map((model) => <option value={model.id} key={model.id}>{model.name} · {model.id}</option>)}
               </select>
               {message && <p id={`${fieldId}-status`}>{message}</p>}
             </div>

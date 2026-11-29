@@ -11,12 +11,32 @@ import DubbingControls from "./DubbingControls";
 
 const API_URL = process.env.API_URL || "http://localhost:3000";
 
+async function downloadEdit(endpoint: string, errorMessage: string, body?: object) {
+  const url = new URL(`${API_URL}/api/edit/${endpoint}`, window.location.href);
+  url.searchParams.set("delivery", "link");
+  const response = await fetch(url, body ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  } : undefined);
+  if (!response.ok) throw new Error(await response.text() || errorMessage);
+
+  const { downloadId } = await response.json();
+  if (typeof downloadId !== "string" || !downloadId) throw new Error(errorMessage);
+  const link = document.createElement("a");
+  link.href = `${API_URL}/api/edit/downloads/${encodeURIComponent(downloadId)}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 interface MediaResult {
   type: "video" | "image";
   title: string;
   desc: string;
   author: string;
   videoUrl?: string;
+  analysisVideoUrl?: string;
   watermarkWarning?: string;
   coverUrl?: string;
   images?: string[];
@@ -58,6 +78,8 @@ export default function App() {
   const [startTime, setStartTime] = useState<number>(0);
   const [endTime, setEndTime] = useState<number>(10);
   const [isEditing, setIsEditing] = useState(false);
+  const [isWritingScript, setIsWritingScript] = useState(false);
+  const [scriptError, setScriptError] = useState("");
   const [voiceoverScript, setVoiceoverScript] = useState("");
   const [isCopied, setIsCopied] = useState(false);
 
@@ -84,6 +106,9 @@ export default function App() {
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null);
   const [modelSelections, setModelSelections] = useState(loadModelSelections);
   const resultHeading = useRef<HTMLHeadingElement>(null);
+  const scriptHeading = useRef<HTMLHeadingElement>(null);
+  const revealScript = useRef(false);
+  const aiMediaSessions = useRef(new WeakMap<MediaResult, string>());
 
   useEffect(() => {
     saveModelSelections(modelSelections);
@@ -92,6 +117,13 @@ export default function App() {
   useEffect(() => {
     if (result || bulkResults.length) resultHeading.current?.focus();
   }, [result, bulkResults]);
+
+  useEffect(() => {
+    if (showEditor && !isWritingScript && revealScript.current && scriptHeading.current) {
+      revealScript.current = false;
+      scriptHeading.current.focus();
+    }
+  }, [showEditor, isWritingScript, voiceoverScript]);
 
   // get elevenlabs voice list from server
   useEffect(() => {
@@ -132,6 +164,8 @@ export default function App() {
     setIsLoading(true);
     setFormError("");
     setError("");
+    setScriptError("");
+    revealScript.current = false;
     setVoiceoverScript("");
     setVoiceoverAudio(null);
     setResult(null);
@@ -248,31 +282,13 @@ export default function App() {
     setIsEditing(true);
     setError("");
     try {
-      const response = await fetch(`${API_URL}/api/edit/custom-watermark`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: downloadUrl,
-          type: customWatermarkType,
-          text: watermarkText,
-          image: watermarkImage,
-          filename,
-        }),
+      await downloadEdit("custom-watermark", "Lỗi khi chèn watermark", {
+        url: downloadUrl,
+        type: customWatermarkType,
+        text: watermarkText,
+        image: watermarkImage,
+        filename: `watermarked_${filename}`,
       });
-
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Lỗi khi chèn watermark");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `watermarked_${filename}`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
     } catch (err: any) {
       setError(err.message || "Không thể tải video với watermark");
     } finally {
@@ -280,102 +296,28 @@ export default function App() {
     }
   };
 
-  const handleAutoCut = async () => {
-    if (!result?.videoUrl) return;
-    setIsEditing(true);
-    try {
-      const editUrl = `${API_URL}/api/edit/auto-cut?url=${encodeURIComponent(result.videoUrl)}`;
-      const response = await fetch(editUrl);
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(errText || "Có lỗi xảy ra khi cắt video");
-      }
-      const blob = await response.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const disposition = response.headers.get('Content-Disposition');
-      let filename = 'auto_cut_video.zip';
-
-      if (disposition && disposition.includes('filename=')) {
-        filename = disposition.split('filename=')[1].replace(/"/g, '');
-      }
-      
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(downloadUrl);
-      document.body.removeChild(a);
-    } catch (err: any) {
-      setError(err.message || "Có lỗi xảy ra khi cắt video");
-    } finally {
-      setIsEditing(false);
-    }
-  };
-
-  const handleTrim = async () => {
-    // Thêm async
-    if (!result?.videoUrl) return;
-    setIsEditing(true);
-    setError(""); // Reset lỗi
-
-    try {
-      const editUrl = `${API_URL}/api/edit/trim?url=${encodeURIComponent(result.videoUrl)}&start=${startTime}&end=${endTime}`;
-
-      // Dùng fetch thay vì window.location.href
-      const response = await fetch(editUrl);
-
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(errText || "Có lỗi xảy ra khi cắt video");
-      }
-
-      // Nếu thành công, lấy dữ liệu dạng Blob và tải xuống ẩn
-      const blob = await response.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      a.download = `trimmed_video.mp4`; // Hoặc lấy tên từ header Content-Disposition
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(downloadUrl);
-      document.body.removeChild(a);
-    } catch (err: any) {
-      // Lỗi sẽ hiện đẹp mắt màu đỏ trên giao diện React thay vì sang trang trắng!
-      setError(err.message);
-    } finally {
-      setIsEditing(false); // Tắt hiệu ứng loading
-    }
-  };
-
-  const handleExtractAudio = async () => {
+  const handleEditDownload = async (endpoint: string, errorMessage: string, query: Record<string, string> = {}) => {
     if (!result?.videoUrl) return;
     setIsEditing(true);
     setError("");
     try {
-      const audioUrl = `${API_URL}/api/edit/extract-audio?url=${encodeURIComponent(result.videoUrl)}`;
-      const response = await fetch(audioUrl);
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(errText || "Có lỗi xảy ra khi trích xuất âm thanh");
-      }
-      const blob = await response.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      a.download = `extracted_audio.mp3`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(downloadUrl);
-      document.body.removeChild(a);
-    } catch (err: any) {
-      setError(err.message || "Có lỗi xảy ra khi trích xuất âm thanh");
+      const params = new URLSearchParams({ url: result.videoUrl, ...query });
+      await downloadEdit(`${endpoint}?${params}`, errorMessage);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : errorMessage);
     } finally {
       setIsEditing(false);
     }
   };
 
-  // Trong App.tsx
+  const handleAutoCut = () => handleEditDownload("auto-cut", "Có lỗi xảy ra khi cắt video");
+
+  const handleTrim = () => handleEditDownload("trim", "Có lỗi xảy ra khi cắt video", {
+    start: String(startTime),
+    end: String(endTime),
+  });
+
+  const handleExtractAudio = () => handleEditDownload("extract-audio", "Có lỗi xảy ra khi trích xuất âm thanh");
 
   const handleAutoSubtitle = async () => {
     if (!result?.videoUrl) return;
@@ -383,11 +325,14 @@ export default function App() {
     setError("");
 
     try {
-      // BƯỚC 1: Gọi Backend để AI xử lý (Chỉ gửi URL, không gửi Base64 nữa)
       const aiResponse = await fetch(`${API_URL}/api/ai/generate-subtitle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl: result.videoUrl, modelId: modelSelections.subtitle || undefined }),
+        body: JSON.stringify({
+          videoUrl: result.analysisVideoUrl ?? result.videoUrl,
+          modelId: modelSelections.subtitle || undefined,
+          mediaSessionId: aiMediaSessions.current.get(result) ?? null,
+        }),
       });
 
       if (!aiResponse.ok) {
@@ -395,27 +340,15 @@ export default function App() {
         throw new Error(errorData.error || "Lỗi khi AI tạo phụ đề");
       }
 
-      const { srt: ass } = await aiResponse.json();
+      const { srt: ass, mediaSessionId } = await aiResponse.json();
+      if (typeof mediaSessionId === "string") aiMediaSessions.current.set(result, mediaSessionId);
+      else aiMediaSessions.current.delete(result);
 
-      // BƯỚC 2: Gọi Backend để thực hiện gắn phụ đề (Burn subtitles)
-      const burnUrl = `${API_URL}/api/edit/burn-subtitles?url=${encodeURIComponent(result.videoUrl)}&ass=${encodeURIComponent(ass)}`;
-
-      // Sử dụng cơ chế Fetch Blob để tải file (Giống handleTrim của bạn)
-      const videoResponse = await fetch(burnUrl);
-      if (!videoResponse.ok) {
-        const errText = await videoResponse.text();
-        throw new Error(errText || "Không thể gắn phụ đề vào video");
-      }
-
-      const blob = await videoResponse.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      a.download = `subtitled_${result.title || "video"}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(downloadUrl);
-      document.body.removeChild(a);
+      await downloadEdit("burn-subtitles", "Không thể gắn phụ đề vào video", {
+        url: result.videoUrl,
+        ass,
+        filename: `subtitled_${result.title || "video"}.mp4`,
+      });
     } catch (err: any) {
       console.error("Auto subtitle error:", err);
       setError(err.message || "Đã xảy ra lỗi khi tạo phụ đề");
@@ -427,30 +360,42 @@ export default function App() {
   const handleVoiceoverRewrite = async () => {
     if (!result?.videoUrl) return;
 
-    setIsEditing(true);
-    setVoiceoverScript("");
+    setIsWritingScript(true);
+    setScriptError("");
     setError("");
 
     try {
-      // Chỉ gửi URL lên server, không tải file ở frontend nữa!
       const aiResponse = await fetch(`${API_URL}/api/ai/rewrite-voiceover`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl: result.videoUrl, modelId: modelSelections.script || undefined }),
+        body: JSON.stringify({
+          videoUrl: result.analysisVideoUrl ?? result.videoUrl,
+          modelId: modelSelections.script || undefined,
+          mediaSessionId: aiMediaSessions.current.get(result) ?? null,
+        }),
       });
 
+      const data = await aiResponse.json().catch(() => null);
       if (!aiResponse.ok) {
-        const errData = await aiResponse.json();
-        throw new Error(errData.error || "Lỗi kết nối đến Backend AI");
+        throw new Error(typeof data?.error === "string" && data.error.trim()
+          ? data.error
+          : `Không thể tạo kịch bản (HTTP ${aiResponse.status}).`);
       }
-
-      const data = await aiResponse.json();
-      setVoiceoverScript(data.script || "");
-    } catch (err: any) {
-      console.error("Voiceover rewrite error:", err);
-      setError(err.message || "Lỗi không xác định");
+      if (typeof data?.script !== "string" || !data.script.trim()) {
+        throw new Error("Máy chủ không trả về nội dung kịch bản.");
+      }
+      if (typeof data.mediaSessionId === "string") aiMediaSessions.current.set(result, data.mediaSessionId);
+      else aiMediaSessions.current.delete(result);
+      revealScript.current = true;
+      setVoiceoverAudio(null);
+      setIsCopied(false);
+      setVoiceoverScript(data.script.trim());
+    } catch (error) {
+      setScriptError(error instanceof Error && !(error instanceof TypeError)
+        ? error.message
+        : "Không thể kết nối đến máy chủ để tạo kịch bản.");
     } finally {
-      setIsEditing(false);
+      setIsWritingScript(false);
     }
   };
 
@@ -573,7 +518,7 @@ export default function App() {
   const linkValue = isBulkMode ? bulkUrls : url;
   const linkCount = bulkUrls.split(/[\n,]+/).filter((link) => link.trim()).length;
   const hasResults = Boolean(result || bulkResults.length);
-  const busy = isLoading || isEditing || isTTSLoading;
+  const busy = isLoading || isEditing || isWritingScript || isTTSLoading;
 
   return (
     <div className="app-shell">
@@ -814,11 +759,19 @@ export default function App() {
                         modelId={modelSelections.dubbing || undefined} disabled={busy} />
                     </EditorTool>
                     <EditorTool icon={Mic} title="Kịch bản và giọng đọc" description="Phân tích video để viết lời thoại tiếng Việt, sau đó tạo giọng đọc với ElevenLabs." wide>
-                      <button className="button button-secondary" disabled={busy} onClick={handleVoiceoverRewrite}>Tạo kịch bản</button>
+                      <button type="button" className="button button-secondary" disabled={busy}
+                        aria-describedby={scriptError ? "script-error" : undefined} onClick={handleVoiceoverRewrite}>
+                        {isWritingScript && <Loader2 className="spin" size={17} aria-hidden="true" />}
+                        {isWritingScript ? "Đang tạo kịch bản…" : "Tạo kịch bản"}
+                      </button>
+                      <span role="status" className="sr-only">{isWritingScript ? "Đang tạo kịch bản…" : ""}</span>
+                      {scriptError && <p id="script-error" className="inline-error script-error" role="alert">
+                        <AlertCircle size={17} aria-hidden="true" />{scriptError}
+                      </p>}
                       {voiceoverScript && (
                         <div className="script-panel">
                           <div className="script-heading">
-                            <h5>Kịch bản</h5>
+                            <h5 id="voiceover-script-title" ref={scriptHeading} tabIndex={-1}>Kịch bản</h5>
                             <button className="button button-quiet" onClick={() => copyToClipboard(voiceoverScript)}>
                               {isCopied ? <Check size={17} aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}{isCopied ? "Đã sao chép" : "Sao chép"}
                             </button>
